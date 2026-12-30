@@ -870,6 +870,7 @@ namespace SLC_AS_SyncCheck.Tests
 			Assert.AreEqual("not read: partial", observations[2].HostError);
 			StringAssert.Contains(observations[3].HostError, "time budget");
 			Assert.AreEqual(1, remoteOpens);
+			CollectionAssert.AreEqual(new[] { false, false, true, false }, observations.Select(o => o.Skipped).ToArray());
 		}
 
 		[TestMethod]
@@ -897,9 +898,26 @@ namespace SLC_AS_SyncCheck.Tests
 
 			Assert.AreEqual("These are configured values; a pending reboot can leave live settings different.", lines[1]);
 			Assert.IsTrue(lines.Contains("    Time zone ID: UTC"));
+			Assert.IsTrue(lines.Contains("[STANDALONE DMA 1 'H10.0.0.1' => 10.0.0.1] read via test"), String.Join(Environment.NewLine, lines));
+			Assert.IsTrue(lines.Contains("[STANDALONE DMA 1 'H10.0.0.2' => 10.0.0.2] not read via test"), String.Join(Environment.NewLine, lines));
+			Assert.IsTrue(lines.Contains("[STANDALONE DMA 1 'H10.0.0.3' => 10.0.0.3] not read via test"), String.Join(Environment.NewLine, lines));
 			Assert.IsTrue(lines.Contains("    WARNING: " + timedOut.HostError));
 			Assert.IsTrue(lines.Contains("    WARNING: " + budget.HostError));
 			Assert.IsFalse(lines.Any(l => l.Contains("HKLM") || l.Contains("CurrentControlSet")), String.Join(Environment.NewLine, lines));
+		}
+
+		[TestMethod]
+		public void Format_SkippedHostWithoutReasonOrMethod_StaysExplicit()
+		{
+			var topology = RegionalTopologyBuilder.Build(new[] { SwarmingGateTests.Agent(1, "A", ip: "10.0.0.1") });
+			var skipped = new RegionalObservation { Target = Target("10.0.0.1"), Skipped = true };
+			var unknown = new RegionalObservation { Target = Target("10.0.0.2"), HostError = "read failed: X" };
+
+			var lines = RegionalReport.Format(topology, new[] { skipped, unknown }, new List<string>());
+
+			Assert.IsTrue(lines.Contains("[STANDALONE DMA 1 'H10.0.0.1' => 10.0.0.1]"), String.Join(Environment.NewLine, lines));
+			Assert.IsTrue(lines.Contains("    WARNING: Regional settings not checked. No reason was recorded."), String.Join(Environment.NewLine, lines));
+			Assert.IsTrue(lines.Contains("[STANDALONE DMA 1 'H10.0.0.2' => 10.0.0.2] not read via an unknown method"), String.Join(Environment.NewLine, lines));
 		}
 
 		[TestMethod]
@@ -949,13 +967,49 @@ namespace SLC_AS_SyncCheck.Tests
 			var partnerRoute = new List<RoutedTarget> { new RoutedTarget { Target = partner, Route = ReadRoute.Remote } };
 			WmiCredentialFormatter.AssignCredentials(partnerRoute, string.Empty, "alice");
 			Assert.AreEqual(ReadRoute.Skipped, partnerRoute[0].Route);
-			StringAssert.Contains(partnerRoute[0].Reason, "use DOMAIN\\user or user@domain");
+			StringAssert.Contains(partnerRoute[0].Reason, "Use DOMAIN\\user or user@domain");
 
 			int remoteWithoutUser = 0;
 			var unassigned = new List<RoutedTarget> { new RoutedTarget { Target = standalone, Route = ReadRoute.Remote } };
 			var observations = RegionalSettingsCollector.ReadAll(unassigned, () => null, t => { remoteWithoutUser++; return null; }, () => TimeSpan.Zero, TimeSpan.FromMinutes(10));
 			Assert.AreEqual(0, remoteWithoutUser);
 			StringAssert.Contains(observations[0].HostError, "no validated user name");
+		}
+
+		[TestMethod]
+		public void LocalAccountForUnverifiedBackup_IsSkippedBeforeAnyOpenAndReportedOnce()
+		{
+			var local = SwarmingGateTests.Agent(2, "MAINHOST", failoverIps: new[] { "10.0.0.2", "10.0.0.3" }, partner: "BACKUPHOST");
+			var topology = RegionalTopologyBuilder.Build(new[] { local });
+			var notes = new List<string>();
+			var routed = LocalIdentityResolver.Route(topology.Targets, local, new[] { "10.0.0.2", "10.0.0.100" }, "MAINHOST", notes);
+			WmiCredentialFormatter.AssignCredentials(routed, string.Empty, "alice");
+			var remoteOpens = new List<string>();
+
+			var observations = RegionalSettingsCollector.ReadAll(
+				routed,
+				() => new FakeRegistry().With(RegionalSettingsReader.LanguageKey, "Default", "0409").With(RegionalSettingsReader.CodePageKey, "ACP", "1252").With(RegionalSettingsReader.TimeZoneKey, "TimeZoneKeyName", "UTC"),
+				t =>
+				{
+					remoteOpens.Add(t.Target.Address);
+					return new FakeRegistry();
+				},
+				() => TimeSpan.Zero,
+				TimeSpan.FromMinutes(10));
+			var lines = RegionalReport.Format(topology, observations, notes);
+			string report = String.Join(Environment.NewLine, lines);
+
+			Assert.AreEqual(0, remoteOpens.Count, "No connection is opened to a host that is skipped.");
+			Assert.IsTrue(observations.Single(o => o.Target.Role == FailoverRole.Backup).Skipped);
+			int header = lines.IndexOf("[BACKUP DMA 2 'BACKUPHOST' => 10.0.0.3]");
+			Assert.IsTrue(header > 0, report);
+			Assert.AreEqual("    WARNING: Regional settings not checked. SyncCheck could not verify the backup's Windows computer name for the local account. Use DOMAIN\\user or user@domain.", lines[header + 1], report);
+			Assert.IsFalse(lines[header + 2].StartsWith("    ", StringComparison.Ordinal), report);
+			Assert.AreEqual(1, lines.Count(l => l.Contains("Regional settings not checked")), report);
+			Assert.IsFalse(report.Contains("not read: SyncCheck") || report.Contains("read via not read"), report);
+			Assert.IsTrue(lines.Contains("[MAIN DMA 2 'MAINHOST' => 10.0.0.2] read via local registry"), report);
+			Assert.AreEqual(3, lines.Count(l => l.StartsWith("WARNING: ", StringComparison.Ordinal) && l.EndsWith("not verified on 1 host(s): BACKUP 'BACKUPHOST' => 10.0.0.3.", StringComparison.Ordinal)), report);
+			Assert.AreEqual("Regional settings: 4 warning(s). Warnings do not stop the sync check and nothing is changed on any host.", lines[0], report);
 		}
 
 		[TestMethod]
@@ -1805,6 +1859,43 @@ namespace SLC_AS_SyncCheck.Tests
 			StringAssert.Contains(observation.AcpError, "an earlier WMI call to this host failed");
 			StringAssert.Contains(observation.TimeZoneError, "an earlier WMI call to this host failed");
 			Assert.IsFalse(Errors(observation).Contains("not-a-real-password"));
+
+			// Host 10.0.0.1 is denied on its first field; host 10.0.0.2 returns the locale, then is denied on the code page.
+			HelperCommand mixed = WithFake("function Invoke-WmiMethod{param($ComputerName,$Credential,$Authentication,$Impersonation,$Namespace,$Class,$Name,$ArgumentList)"
+				+ "if($ComputerName -eq '10.0.0.1' -or $ArgumentList[2] -ne 'Default'){throw (New-Object System.UnauthorizedAccessException 'denied')};"
+				+ Values + "[pscustomobject]@{ReturnValue=0;sValue=$v}};");
+			var topology = RegionalTopologyBuilder.Build(new[] { SwarmingGateTests.Agent(1, "A", ip: "10.0.0.1"), SwarmingGateTests.Agent(2, "B", ip: "10.0.0.2") });
+			var routed = topology.Targets.Select(t => new RoutedTarget { Target = t, Route = ReadRoute.Remote, UserName = "SyncCheckTestUser" }).ToList();
+			var observations = RegionalSettingsCollector.ReadAll(
+				routed,
+				() => { throw new InvalidOperationException(); },
+				t => WmiHelperRegistryReader.Open(mixed, t.Target.Address, t.UserName, "not-a-real-password", limit),
+				() => TimeSpan.Zero,
+				TimeSpan.FromMinutes(10));
+			List<string> lines = RegionalReport.Format(topology, observations, new List<string>());
+			string report = String.Join(Environment.NewLine, lines);
+
+			RegionalObservation deniedHost = observations.Single(o => o.Target.Address == "10.0.0.1");
+			RegionalObservation partialHost = observations.Single(o => o.Target.Address == "10.0.0.2");
+			Assert.IsNull(deniedHost.HostError, report);
+			Assert.IsNull(partialHost.HostError, report);
+			int deniedLine = lines.IndexOf("[" + deniedHost.Target.Label + "] not read via " + WmiHelperRegistryReader.Method);
+			Assert.IsTrue(deniedLine > 0, report);
+			Assert.IsFalse(lines.Any(l => l.StartsWith("[" + deniedHost.Target.Label + "] read via", StringComparison.Ordinal)), report);
+			Assert.AreEqual("    WARNING: System locale unavailable: " + deniedHost.LocaleError, lines[deniedLine + 1], report);
+			Assert.AreEqual("    WARNING: ANSI code page unavailable: " + deniedHost.AcpError, lines[deniedLine + 2], report);
+			Assert.AreEqual("    WARNING: Time zone ID unavailable: " + deniedHost.TimeZoneError, lines[deniedLine + 3], report);
+
+			int partial = lines.IndexOf("[" + partialHost.Target.Label + "] read via " + WmiHelperRegistryReader.Method);
+			Assert.IsTrue(partial > 0, report);
+			StringAssert.StartsWith(lines[partial + 1], "    System locale: 0x0409 (", report);
+			StringAssert.Contains(lines[partial + 2], "    WARNING: ANSI code page unavailable: WMI call failed: UnauthorizedAccessException 0x80070005", report);
+			StringAssert.Contains(lines[partial + 3], "    WARNING: Time zone ID unavailable: not read: an earlier WMI call to this host failed", report);
+			Assert.AreEqual(1, lines.Count(l => l.StartsWith("WARNING: System locale: 0x0409 on 1 host(s); not verified on 1 host(s): ", StringComparison.Ordinal)), report);
+			Assert.IsTrue(lines.Contains("WARNING: ANSI code page: not available on any host; nothing was compared."), report);
+			Assert.IsTrue(lines.Contains("WARNING: Time zone ID: not available on any host; nothing was compared."), report);
+			Assert.AreEqual("Regional settings: 8 warning(s). Warnings do not stop the sync check and nothing is changed on any host.", lines[0], report);
+			Assert.IsFalse(report.Contains("not-a-real-password"));
 		}
 
 		private static string HostError(string output, int exitCode, bool transportSucceeded, bool timedOut = false)

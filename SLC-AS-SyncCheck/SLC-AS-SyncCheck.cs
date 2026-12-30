@@ -4635,7 +4635,8 @@ namespace Skyline.Automation.Testing
 
 			if (target == null || !target.ComputerNameVerified)
 			{
-				reason = "a local account needs the host's own Windows computer name, but this host is only known through the Failover partner name (a DataMiner name, not a verified Windows name); use DOMAIN\\user or user@domain to read this host";
+				string whose = target == null ? "this host's" : target.Role == FailoverRole.Backup ? "the backup's" : target.Role == FailoverRole.Main ? "the main's" : "this host's";
+				reason = "SyncCheck could not verify " + whose + " Windows computer name for the local account. Use DOMAIN\\user or user@domain";
 				return false;
 			}
 
@@ -4687,6 +4688,9 @@ namespace Skyline.Automation.Testing
 		public RegionalTarget Target { get; set; }
 
 		public string Method { get; set; }
+
+		/// <summary>Gets or sets a value indicating whether the host was skipped before any connection was opened; HostError then holds the reason.</summary>
+		public bool Skipped { get; set; }
 
 		public string HostError { get; set; }
 
@@ -4882,13 +4886,13 @@ namespace Skyline.Automation.Testing
 			{
 				if (item.Route == ReadRoute.Skipped)
 				{
-					observations.Add(new RegionalObservation { Target = item.Target, Method = "not read", HostError = item.Reason });
+					observations.Add(new RegionalObservation { Target = item.Target, Method = "not read", Skipped = true, HostError = item.Reason });
 					continue;
 				}
 
 				if (item.Route == ReadRoute.Remote && String.IsNullOrEmpty(item.UserName))
 				{
-					observations.Add(new RegionalObservation { Target = item.Target, Method = "not read", HostError = "not read: no validated user name for this host." });
+					observations.Add(new RegionalObservation { Target = item.Target, Method = "not read", Skipped = true, HostError = "not read: no validated user name for this host." });
 					continue;
 				}
 
@@ -5068,7 +5072,9 @@ namespace Skyline.Automation.Testing
 
 			foreach (RegionalObservation o in observations)
 			{
-				body.Add("[" + o.Target.Label + "] read via " + o.Method);
+				string method = o.Method ?? "an unknown method";
+				bool anyFieldRead = o.Lcid.HasValue || o.Acp.HasValue || o.TimeZoneId != null;
+				body.Add("[" + o.Target.Label + "]" + (o.Skipped ? string.Empty : o.HostError != null || !anyFieldRead ? " not read via " + method : " read via " + method));
 				foreach (string alias in o.Target.AlsoReportedAs)
 				{
 					body.Add("    WARNING: this address is also reported as " + alias + ".");
@@ -5077,6 +5083,12 @@ namespace Skyline.Automation.Testing
 				if (o.CleanupError != null)
 				{
 					body.Add("    WARNING: " + o.CleanupError);
+				}
+
+				if (o.Skipped)
+				{
+					body.Add("    WARNING: Regional settings not checked. " + DescribeSkipReason(o.HostError));
+					continue;
 				}
 
 				if (o.HostError != null)
@@ -5117,6 +5129,23 @@ namespace Skyline.Automation.Testing
 			lines.Add("These are configured values; a pending reboot can leave live settings different.");
 			lines.AddRange(body);
 			return lines;
+		}
+
+		private static string DescribeSkipReason(string reason)
+		{
+			const string Prefix = "not read: ";
+			string text = (reason ?? string.Empty).Trim();
+			if (text.StartsWith(Prefix, StringComparison.Ordinal))
+			{
+				text = text.Substring(Prefix.Length).Trim();
+			}
+
+			if (text.Length == 0)
+			{
+				return "No reason was recorded.";
+			}
+
+			return char.ToUpperInvariant(text[0]) + text.Substring(1) + (text.EndsWith(".", StringComparison.Ordinal) ? string.Empty : ".");
 		}
 	}
 
