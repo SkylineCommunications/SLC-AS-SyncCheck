@@ -3278,7 +3278,6 @@ namespace Skyline.Automation.Testing
 				return Unknown(result, "DataMinerInfo returned no rows; the cluster could not be cross-checked.");
 			}
 
-			int connected = 0;
 			int corroborating = 0;
 			foreach (AgentInfo row in cluster.Rows)
 			{
@@ -3299,7 +3298,6 @@ namespace Skyline.Automation.Testing
 					return Unknown(result, "DataMinerInfo contains a row with ConnectionState Normal that does not identify a DataMiner Agent (" + rowProblem + "); the Swarming status of that agent cannot be verified.");
 				}
 
-				connected++;
 				if (row.IsSwarmingEnabled)
 				{
 					return Unknown(result, "Connected " + row.Label + " reports Swarming enabled while the local agent reports it disabled.");
@@ -3322,7 +3320,7 @@ namespace Skyline.Automation.Testing
 			}
 
 			result.Status = SwarmingStatus.Disabled;
-			result.Reason = "The local DataMiner Agent reports Swarming disabled; " + connected.ToString(CultureInfo.InvariantCulture) + " connected agent row(s) agree, including the local agent's own row.";
+			result.Reason = "All connected DataMiner Agents report that Swarming is disabled.";
 			return result;
 		}
 
@@ -5116,10 +5114,7 @@ namespace Skyline.Automation.Testing
 
 			int warnings = body.Count(l => l.TrimStart().StartsWith("WARNING", StringComparison.Ordinal) || l.StartsWith("TOPOLOGY WARNING", StringComparison.Ordinal));
 			lines.Add("Regional settings: " + warnings.ToString(CultureInfo.InvariantCulture) + " warning(s). Warnings do not stop the sync check and nothing is changed on any host.");
-			lines.Add("Values are the configured registry values (HKLM\\" + RegionalSettingsReader.LanguageKey + "\\" + RegionalSettingsReader.LanguageValue
-				+ ", HKLM\\" + RegionalSettingsReader.CodePageKey + "\\" + RegionalSettingsReader.CodePageValue
-				+ ", HKLM\\" + RegionalSettingsReader.TimeZoneKey + "\\" + RegionalSettingsReader.TimeZoneValue
-				+ "); a host with a pending reboot can still run with different live values.");
+			lines.Add("These are configured values; a pending reboot can leave live settings different.");
 			lines.AddRange(body);
 			return lines;
 		}
@@ -5197,10 +5192,6 @@ namespace Skyline.Automation.Testing
 			HashSet<string> localAddresses = GetLocalAddresses(routingNotes);
 			List<RoutedTarget> routed = LocalIdentityResolver.Route(topology.Targets, localAgent, localAddresses, Environment.MachineName, routingNotes);
 			WmiCredentialFormatter.AssignCredentials(routed, domain, user);
-			if (routed.Any(r => r.Route == ReadRoute.Remote))
-			{
-				routingNotes.Add("Remote hosts are read over WMI (DCOM, packet privacy) with the supplied Username and Password, each from its own local Windows PowerShell helper process that receives the credentials only through standard input. A host that does not answer within " + WmiHelperRegistryReader.PerHostLimit.TotalSeconds.ToString(CultureInfo.InvariantCulture) + " seconds is reported as not read and its helper process is stopped. After a failed call no further call is sent to that host, and remaining hosts are skipped once the " + RegionalBudget.TotalMinutes.ToString(CultureInfo.InvariantCulture) + "-minute preflight budget is used up.");
-			}
 
 			Stopwatch stopwatch = Stopwatch.StartNew();
 			HelperCommand helper = WmiHelperRegistryReader.DefaultCommand();

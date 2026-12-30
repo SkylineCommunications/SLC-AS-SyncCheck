@@ -45,7 +45,17 @@ namespace SLC_AS_SyncCheck.Tests
 			Assert.AreEqual(SwarmingStatus.Disabled, result.Status);
 			Assert.IsTrue(result.AllowsSyncCheck);
 			Assert.IsNull(result.OperatorMessage);
+			Assert.AreEqual("All connected DataMiner Agents report that Swarming is disabled.", result.Reason);
 			Assert.IsTrue(result.Notes.Single().Contains("Disconnected"));
+		}
+
+		[TestMethod]
+		public void Evaluate_LocalOnlyAgentDisabled_UsesSameReason()
+		{
+			var result = SwarmingGate.Evaluate(Query(Agent(1, "DMA1")), Query(Agent(1, "DMA1")));
+
+			Assert.AreEqual(SwarmingStatus.Disabled, result.Status);
+			Assert.AreEqual("All connected DataMiner Agents report that Swarming is disabled.", result.Reason);
 		}
 
 		[TestMethod]
@@ -871,8 +881,25 @@ namespace SLC_AS_SyncCheck.Tests
 			var lines = RegionalReport.Format(topology, observations, new List<string>());
 
 			Assert.AreEqual("Regional settings: 1 warning(s). Warnings do not stop the sync check and nothing is changed on any host.", lines[0]);
-			StringAssert.Contains(lines[1], "pending reboot");
+			Assert.AreEqual("These are configured values; a pending reboot can leave live settings different.", lines[1]);
 			Assert.IsTrue(lines.Contains("    ANSI code page: 65001 (UTF-8)"));
+			Assert.IsFalse(lines.Any(l => l.Contains("HKLM") || l.Contains("CurrentControlSet")), String.Join(Environment.NewLine, lines));
+		}
+
+		[TestMethod]
+		public void Format_FailedHostsKeepTheirWarningsWithoutRegistryPaths()
+		{
+			var topology = RegionalTopologyBuilder.Build(new[] { SwarmingGateTests.Agent(1, "A", ip: "10.0.0.1"), SwarmingGateTests.Agent(2, "B", ip: "10.0.0.2"), SwarmingGateTests.Agent(3, "C", ip: "10.0.0.3") });
+			var timedOut = new RegionalObservation { Target = Target("10.0.0.2"), Method = "test", HostError = "not read: the WMI helper did not finish within 60 seconds and was stopped, so its output was not used." };
+			var budget = new RegionalObservation { Target = Target("10.0.0.3"), Method = "test", HostError = "not read: the preflight time budget of 10 minutes was used up." };
+
+			var lines = RegionalReport.Format(topology, new[] { Obs("10.0.0.1", 0x409, 1252, "UTC"), timedOut, budget }, new List<string>());
+
+			Assert.AreEqual("These are configured values; a pending reboot can leave live settings different.", lines[1]);
+			Assert.IsTrue(lines.Contains("    Time zone ID: UTC"));
+			Assert.IsTrue(lines.Contains("    WARNING: " + timedOut.HostError));
+			Assert.IsTrue(lines.Contains("    WARNING: " + budget.HostError));
+			Assert.IsFalse(lines.Any(l => l.Contains("HKLM") || l.Contains("CurrentControlSet")), String.Join(Environment.NewLine, lines));
 		}
 
 		[TestMethod]
