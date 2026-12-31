@@ -1133,18 +1133,77 @@ namespace SLC_AS_SyncCheck.Tests
 		public void FinishReport_WriteFailure_FailsTheRunWithoutReplacingAKnownReason()
 		{
 			var log = new List<string>();
-			Action failingWrite = () => { throw new System.IO.IOException("disk full"); };
+			Func<string> failingWrite = () => { throw new System.IO.IOException("disk full"); };
 
-			string completed = Script.FinishReport(failingWrite, null, ScriptData.StatusCompleted, log.Add);
-			string gated = Script.FinishReport(failingWrite, SwarmingGate.EnabledMessage, ScriptData.StatusSkippedSwarming, log.Add);
-			string written = Script.FinishReport(() => { }, null, ScriptData.StatusCompleted, log.Add);
+			string completed = Script.FinishReport(failingWrite, null, ScriptData.StatusCompleted, log.Add, out string completedPath);
+			string gated = Script.FinishReport(failingWrite, SwarmingGate.EnabledMessage, ScriptData.StatusSkippedSwarming, log.Add, out string gatedPath);
+			string written = Script.FinishReport(() => "report.txt", null, ScriptData.StatusCompleted, log.Add, out string writtenPath);
 
 			Assert.AreEqual(Script.ReportNotWrittenMessage, completed);
 			Assert.IsFalse(completed.Contains("disk full"));
 			Assert.AreEqual(SwarmingGate.EnabledMessage, gated);
 			Assert.IsNull(written);
+			Assert.IsNull(completedPath);
+			Assert.IsNull(gatedPath);
+			Assert.AreEqual("report.txt", writtenPath);
 			Assert.AreEqual(2, log.Count);
 			StringAssert.Contains(log[0], "IOException");
+		}
+
+		[TestMethod]
+		public void FinishReportThenReportCompletion_CompletedReportWithFindingsSaved_AttemptsOneEventWithTheSavedPath()
+		{
+			const string SavedPath = @"C:\Skyline_Data\SyncCheckResults\SyncCheckResult_20261231_1139.txt";
+			var calls = new List<string>();
+			var data = new ScriptData(null) { SyncCheckStatus = ScriptData.StatusCompleted };
+			data.AddError("Duplicate element found");
+
+			string reason = Script.FinishReport(() => { calls.Add("write"); return SavedPath; }, null, data.SyncCheckStatus, calls.Add, out string savedReportPath);
+			bool attempted = Script.ReportCompletion(reason, data.SyncCheckStatus, savedReportPath, message => calls.Add("event: " + message), calls.Add);
+
+			Assert.IsTrue(attempted);
+			CollectionAssert.AreEqual(new[] { "write", "event: Sync Check finished. Review the report for findings: " + SavedPath }, calls);
+		}
+
+		[TestMethod]
+		public void ReportCompletion_NotCompletedFailedOrNotSaved_GeneratesNoEvent()
+		{
+			Action<string> noEvent = message => Assert.Fail("No completion event expected: " + message);
+			var log = new List<string>();
+			string notWritten = Script.FinishReport(() => { throw new System.IO.IOException("disk full"); }, null, ScriptData.StatusCompleted, log.Add, out string notWrittenPath);
+
+			Assert.IsFalse(Script.ReportCompletion(SwarmingGate.EnabledMessage, ScriptData.StatusSkippedSwarming, "report.txt", noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(SwarmingGate.UnknownMessage, ScriptData.StatusNotStartedSwarmingUnknown, "report.txt", noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(null, ScriptData.StatusAborted, "report.txt", noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(Script.InterruptedMessage, ScriptData.StatusInterrupted, "report.txt", noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(null, ScriptData.StatusRunning, "report.txt", noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(notWritten, ScriptData.StatusCompleted, notWrittenPath, noEvent, log.Add));
+			Assert.IsFalse(Script.ReportCompletion(null, ScriptData.StatusCompleted, null, noEvent, log.Add));
+			Assert.AreEqual(1, log.Count);
+		}
+
+		[TestMethod]
+		public void ReportCompletion_EventFailure_IsLoggedOnceWithoutRetryOrWriteFailure()
+		{
+			var log = new List<string>();
+			int attempts = 0;
+			Action<string> failingEvent = message =>
+			{
+				attempts++;
+				throw new Skyline.DataMiner.Net.Exceptions.DataMinerException("secret-detail");
+			};
+
+			bool attempted = Script.ReportCompletion(null, ScriptData.StatusCompleted, "report.txt", failingEvent, log.Add);
+
+			Assert.IsTrue(attempted);
+			Assert.AreEqual(1, attempts);
+			Assert.AreEqual(1, log.Count);
+			StringAssert.Contains(log[0], "completion information event");
+			StringAssert.Contains(log[0], "DataMinerException");
+			Assert.IsFalse(log[0].Contains("secret-detail"));
+			Assert.IsFalse(log[0].Contains(Script.ReportNotWrittenMessage));
+			Assert.ThrowsException<Skyline.DataMiner.Automation.ScriptAbortException>(() => Script.ReportCompletion(null, ScriptData.StatusCompleted, "report.txt", message => { throw new Skyline.DataMiner.Automation.ScriptAbortException("abort"); }, log.Add));
+			Assert.AreEqual(1, log.Count);
 		}
 
 		[TestMethod]
@@ -1166,7 +1225,8 @@ namespace SLC_AS_SyncCheck.Tests
 			StringAssert.Contains(text, "SYNC CHECK INTERRUPTED: The folder information of DMA 7 could not be retrieved or compared (Win32Exception). The results are incomplete.");
 			StringAssert.Contains(text, "RetrieveInfoFromFolders Exception -> Win32Exception");
 			Assert.IsFalse(text.Contains("No ERRORS"));
-			Assert.AreEqual(Script.InterruptedMessage, Script.FinishReport(() => { }, reason, data.SyncCheckStatus, s => { }));
+			Assert.AreEqual(Script.InterruptedMessage, Script.FinishReport(() => "report.txt", reason, data.SyncCheckStatus, s => { }, out string savedReportPath));
+			Assert.IsFalse(Script.ReportCompletion(reason, data.SyncCheckStatus, savedReportPath, s => Assert.Fail("No completion event expected."), s => { }));
 		}
 
 		[TestMethod]
@@ -1217,7 +1277,7 @@ namespace SLC_AS_SyncCheck.Tests
 			string[] lines = data.GetPreflightText().Split(new[] { Environment.NewLine }, StringSplitOptions.None);
 
 			Assert.AreEqual("####PREFLIGHT", lines[1]);
-			Assert.AreEqual("Started at: 2026-12-31T10:51:57", lines[3]);
+			Assert.AreEqual("Started at (server time): 2026-12-31T10:51:57", lines[3]);
 			Assert.AreEqual("Executed by: CORP\\operator", lines[4]);
 			Assert.AreEqual("Sync Check version: " + Script.ScriptVersion, lines[5]);
 			Assert.AreEqual("Sync Check status: " + ScriptData.StatusSkippedSwarming, lines[6]);
@@ -1237,7 +1297,7 @@ namespace SLC_AS_SyncCheck.Tests
 			Assert.IsNull(empty);
 			Assert.IsNull(blank);
 			Assert.IsNull(failed);
-			StringAssert.Contains(text, "Started at: Unavailable");
+			StringAssert.Contains(text, "Started at (server time): Unavailable");
 			StringAssert.Contains(text, "Executed by: Unavailable" + Environment.NewLine);
 			Assert.AreEqual(1, log.Count);
 			StringAssert.Contains(log[0], "InvalidOperationException");
@@ -1260,7 +1320,7 @@ namespace SLC_AS_SyncCheck.Tests
 
 				new DMSHelper2(data, new DMSMessage[0], string.Empty, string.Empty, string.Empty);
 
-				const string Prefix = "Start Retrieving Cluster DMA's ";
+				const string Prefix = "Start Retrieving Cluster DMA's (server time): ";
 				string line = data.lDebug.Single();
 				StringAssert.StartsWith(line, Prefix);
 				string stamp = line.Substring(Prefix.Length);

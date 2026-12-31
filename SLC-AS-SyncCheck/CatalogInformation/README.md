@@ -10,7 +10,7 @@ It is intended to troubleshoot the following errors in large clusters:
 - Errors occurring when new services reuse the name of old services
 - Synchronization errors related to services or elements
 
-The script produces a per-run report grouped by DMA under `C:\Skyline_Data\SyncCheckResults\`. If that report cannot be written, the script ends as failed.
+The script produces a per-run report grouped by DMA under `C:\Skyline_Data\SyncCheckResults\`. When the check completes and its report is saved, the script attempts one information event with the path of that report, for example "Sync Check finished. Review the report for findings: C:\Skyline_Data\SyncCheckResults\SyncCheckResult_20261231_1139.txt". This event is also attempted when the report contains findings, so it does not mean that the DMAs are in sync. If the event cannot be generated (DataMinerException), this is logged separately in the Automation log without a retry or an explicit script failure, and the saved report is kept; in that case, delivery of the event and the final Automation status of the script are not guaranteed. If that report cannot be written, the script ends as failed and no such event is generated. The timestamps in the report, labeled `(server time)`, are the local clock of the DMA that executes the script.
 
 The PREFLIGHT section of every report, including a skipped or not started report, begins with the server-local time at which the script was started and the DataMiner login that executed it (shown as `Unavailable` if it cannot be determined).
 

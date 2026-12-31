@@ -31,6 +31,9 @@ DATE		VERSION		AUTHOR			COMMENTS
 										Loopback, unspecified, multicast, broadcast and localhost addresses are never read. A DMA whose folders cannot be retrieved now ends the run as interrupted.
 										Optional SyncInfo check: a Files\SyncInfo folder confirmed absent by listing Files is reported like a missing sync file (comparison not performed), not as an interruption.
 										PREFLIGHT starts with the script start time and the executing DataMiner login (Unavailable when unknown). With Swarming enabled, the gate reason is only reported in ERRORS.
+										A completed check whose result file was saved attempts one information event with the saved report path, also when the report contains findings.
+										A DataMinerException from that event is logged separately, without retry or explicit ExitFail, and the saved report is kept; event delivery and the final Automation status are then not guaranteed.
+										Report timestamps are labeled as the executing DMA's server time.
 ****************************************************************************
 */
 
@@ -54,6 +57,7 @@ public class Script
 		ScriptData scriptdata = new ScriptData(engine);
 		scriptdata.StartedAt = startedAt;
 		string exitFailMessage = null;
+		string savedReportPath = null;
 		try
 		{
 			scriptdata.ExecutedBy = ReadExecutedBy(() => engine.UserLoginName, message => SafeLog(engine, message));
@@ -132,16 +136,23 @@ public class Script
 					string destFolder = @"C:\Skyline_Data\SyncCheckResults\";
 					Skyline.DataMiner.Net.Tools.EnsureDirectoryExists(destFolder);
 					string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture);
-					scriptdata.Log(destFolder + "SyncCheckResult_" + timestamp + ".txt");
+					string reportPath = destFolder + "SyncCheckResult_" + timestamp + ".txt";
+					scriptdata.Log(reportPath);
+					return reportPath;
 				},
 				exitFailMessage,
 				scriptdata.SyncCheckStatus,
-				message => SafeLog(engine, message));
+				message => SafeLog(engine, message),
+				out savedReportPath);
 		}
 
 		if (exitFailMessage != null)
 		{
 			engine.ExitFail(exitFailMessage);
+		}
+		else
+		{
+			ReportCompletion(exitFailMessage, scriptdata.SyncCheckStatus, savedReportPath, message => engine.GenerateInformation(message), message => SafeLog(engine, message));
 		}
 	}
 
@@ -149,11 +160,18 @@ public class Script
 	/// Writes the result file. When that fails, the run must not look successful: an already known gate, abort or interruption reason is kept,
 	/// otherwise <see cref="ReportNotWrittenMessage"/> is returned as the failure reason. Details only go to the Automation log.
 	/// </summary>
-	public static string FinishReport(Action writeReport, string exitFailMessage, string status, Action<string> log)
+	/// <param name="writeReport">Writes the result file and returns the path it was saved to.</param>
+	/// <param name="exitFailMessage">The already known failure reason, or null.</param>
+	/// <param name="status">The Sync Check status, only used for the log line.</param>
+	/// <param name="log">Receives the message when the result file cannot be written.</param>
+	/// <param name="savedReportPath">The path returned by <paramref name="writeReport"/>, or null when the result file was not written.</param>
+	/// <returns>The failure reason of the run, or null.</returns>
+	public static string FinishReport(Func<string> writeReport, string exitFailMessage, string status, Action<string> log, out string savedReportPath)
 	{
+		savedReportPath = null;
 		try
 		{
-			writeReport();
+			savedReportPath = writeReport();
 			return exitFailMessage;
 		}
 		catch (Exception e) when (!AutomationControlFlow.IsControlFlow(e))
@@ -161,6 +179,37 @@ public class Script
 			log("Sync Check result file could not be written (" + e.GetType().Name + ": " + e.Message + "). Sync Check status: " + status + (exitFailMessage == null ? String.Empty : " Reason: " + exitFailMessage));
 			return exitFailMessage ?? ReportNotWrittenMessage;
 		}
+	}
+
+	/// <summary>
+	/// Attempts one information event with the saved report path, only for a completed check whose result file was saved and that does not fail,
+	/// also when the report contains findings. The event does not state whether the DMAs are in sync and contains no findings, counts or credentials.
+	/// A <see cref="Skyline.DataMiner.Net.Exceptions.DataMinerException"/> from the event is logged separately by type only: it is not retried,
+	/// no explicit ExitFail is done and the saved report is kept. Delivery of the event and the final Automation status are then not guaranteed.
+	/// </summary>
+	/// <param name="exitFailMessage">The failure reason of the run, or null.</param>
+	/// <param name="status">The Sync Check status.</param>
+	/// <param name="savedReportPath">The path the result file was saved to, as returned by <see cref="FinishReport"/>.</param>
+	/// <param name="generateInformation">Attempts the information event, typically Engine.GenerateInformation.</param>
+	/// <param name="log">Receives the message when the information event cannot be generated.</param>
+	/// <returns>True when the information event was attempted.</returns>
+	public static bool ReportCompletion(string exitFailMessage, string status, string savedReportPath, Action<string> generateInformation, Action<string> log)
+	{
+		if (exitFailMessage != null || !string.Equals(status, ScriptData.StatusCompleted, StringComparison.Ordinal) || string.IsNullOrEmpty(savedReportPath))
+		{
+			return false;
+		}
+
+		try
+		{
+			generateInformation("Sync Check finished. Review the report for findings: " + savedReportPath);
+		}
+		catch (Skyline.DataMiner.Net.Exceptions.DataMinerException e) when (!AutomationControlFlow.IsControlFlow(e))
+		{
+			log("Sync Check could not generate the completion information event (" + e.GetType().Name + "); the result file was saved.");
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -365,7 +414,7 @@ namespace Skyline.Automation.Testing
 		public string GetPreflightText()
 		{
 			List<string> parts = new List<string>();
-			parts.Add("Started at: " + (this.StartedAt.HasValue ? this.StartedAt.Value.ToString(ReportTimestampFormat, CultureInfo.InvariantCulture) : Unavailable));
+			parts.Add("Started at (server time): " + (this.StartedAt.HasValue ? this.StartedAt.Value.ToString(ReportTimestampFormat, CultureInfo.InvariantCulture) : Unavailable));
 			parts.Add("Executed by: " + (string.IsNullOrWhiteSpace(this.ExecutedBy) ? Unavailable : this.ExecutedBy.Trim()));
 			parts.Add("Sync Check version: " + Script.ScriptVersion);
 			parts.Add("Sync Check status: " + SyncCheckStatus);
@@ -797,7 +846,7 @@ namespace Skyline.Automation.Testing
 
 		public DMSHelper2(ScriptData scriptdata, DMSMessage[] dataMinerInfo, string domain, string username, string password, bool bSyncInfo = false)
 		{
-			scriptdata.AddDebug("Start Retrieving Cluster DMA's " + DateTime.Now.ToString(ScriptData.ReportTimestampFormat, CultureInfo.InvariantCulture));
+			scriptdata.AddDebug("Start Retrieving Cluster DMA's (server time): " + DateTime.Now.ToString(ScriptData.ReportTimestampFormat, CultureInfo.InvariantCulture));
 			DMAs = new Dictionary<int, DMAFolderHelper>();
 			var Response = dataMinerInfo;
 			for (int i = 0; i < Response.Length; i++)
