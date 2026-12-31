@@ -12,6 +12,8 @@ It is intended to troubleshoot the following errors in large clusters:
 
 The script produces a per-run report grouped by DMA under `C:\Skyline_Data\SyncCheckResults\`. If that report cannot be written, the script ends as failed.
 
+The PREFLIGHT section of every report, including a skipped or not started report, begins with the time at which the script was started and the DataMiner login that executed it (shown as `Unavailable` if it cannot be determined).
+
 For more information, see [Sync Check](https://aka.dataminer.services/Sync_Check).
 
 ## Key Features

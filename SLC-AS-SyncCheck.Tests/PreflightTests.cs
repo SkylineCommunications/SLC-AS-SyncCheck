@@ -3,6 +3,7 @@ namespace SLC_AS_SyncCheck.Tests
 	using System;
 	using System.Collections;
 	using System.Collections.Generic;
+	using System.Globalization;
 	using System.IO;
 	using System.Linq;
 	using System.Reflection;
@@ -1166,6 +1167,97 @@ namespace SLC_AS_SyncCheck.Tests
 			StringAssert.Contains(text, "RetrieveInfoFromFolders Exception -> Win32Exception");
 			Assert.IsFalse(text.Contains("No ERRORS"));
 			Assert.AreEqual(Script.InterruptedMessage, Script.FinishReport(() => { }, reason, data.SyncCheckStatus, s => { }));
+		}
+
+		[TestMethod]
+		public void RecordSwarmingGate_Enabled_OmitsDetailFromPreflightButKeepsErrorsEntry()
+		{
+			var gate = SwarmingGate.Evaluate(SwarmingGateTests.Query(SwarmingGateTests.Agent(1, "DMA1", swarming: true)), SwarmingGateTests.Query(SwarmingGateTests.Agent(1, "DMA1", swarming: true)));
+			var data = new ScriptData(null);
+
+			SyncCheckPreflight.RecordSwarmingGate(data, gate);
+			string preflight = data.GetPreflightText();
+			string errors = data.GetErrorText();
+
+			StringAssert.Contains(preflight, "Swarming status: ENABLED (source: " + gate.Source + ")");
+			Assert.IsFalse(preflight.Contains("Swarming detail:"));
+			Assert.IsFalse(preflight.Contains(gate.Reason));
+			StringAssert.Contains(preflight, "Sync Check status: " + ScriptData.StatusSkippedSwarming);
+			StringAssert.Contains(preflight, SwarmingGate.EnabledMessage);
+			Assert.AreEqual("SYNC CHECK NOT PERFORMED: Sync Check is not intended for use on DataMiner Systems with Swarming enabled. The local DataMiner Agent reports Swarming enabled.", data.lErrors.Single());
+			StringAssert.Contains(errors, data.lErrors.Single());
+		}
+
+		[TestMethod]
+		public void RecordSwarmingGate_DisabledOrUnknown_KeepsDetailInPreflight()
+		{
+			var disabled = SwarmingGate.Evaluate(SwarmingGateTests.Query(SwarmingGateTests.Agent(1, "DMA1")), SwarmingGateTests.Query(SwarmingGateTests.Agent(1, "DMA1")));
+			var unknown = SwarmingGate.Evaluate(SwarmingGateTests.Query(SwarmingGateTests.Agent(1, "DMA1")), new InfoQueryResult { Error = "x" });
+			var disabledData = new ScriptData(null);
+			var unknownData = new ScriptData(null);
+
+			SyncCheckPreflight.RecordSwarmingGate(disabledData, disabled);
+			SyncCheckPreflight.RecordSwarmingGate(unknownData, unknown);
+
+			StringAssert.Contains(disabledData.GetPreflightText(), "Swarming detail: " + disabled.Reason);
+			Assert.AreEqual(0, disabledData.lErrors.Count);
+			StringAssert.Contains(unknownData.GetPreflightText(), "Swarming detail: " + unknown.Reason);
+			StringAssert.Contains(unknownData.GetPreflightText(), "Sync Check status: " + ScriptData.StatusNotStartedSwarmingUnknown);
+			Assert.AreEqual("SYNC CHECK NOT PERFORMED: " + SwarmingGate.UnknownMessage + " " + unknown.Reason, unknownData.lErrors.Single());
+		}
+
+		[TestMethod]
+		public void PreflightText_StartsWithStartTimeAndExecutingLoginBeforeVersion()
+		{
+			var data = new ScriptData(null);
+			data.StartedAt = new DateTimeOffset(2026, 12, 31, 10, 51, 57, TimeSpan.FromHours(1));
+			data.ExecutedBy = Script.ReadExecutedBy(() => " CORP\\operator ", s => { });
+			data.SyncCheckStatus = ScriptData.StatusSkippedSwarming;
+
+			string[] lines = data.GetPreflightText().Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+
+			Assert.AreEqual("####PREFLIGHT", lines[1]);
+			Assert.AreEqual("Started at: 2026-12-31T10:51:57+01:00", lines[3]);
+			Assert.AreEqual("Executed by: CORP\\operator", lines[4]);
+			Assert.AreEqual("Sync Check version: " + Script.ScriptVersion, lines[5]);
+			Assert.AreEqual("Sync Check status: " + ScriptData.StatusSkippedSwarming, lines[6]);
+		}
+
+		[TestMethod]
+		public void ExecutedBy_MissingOrUnreadableLogin_IsUnavailableWithoutFallbackOrLeak()
+		{
+			var log = new List<string>();
+			string empty = Script.ReadExecutedBy(() => null, log.Add);
+			string blank = Script.ReadExecutedBy(() => "  ", log.Add);
+			string failed = Script.ReadExecutedBy(() => { throw new InvalidOperationException("secret-password"); }, log.Add);
+			var data = new ScriptData(null) { ExecutedBy = failed };
+
+			string text = data.GetPreflightText();
+
+			Assert.IsNull(empty);
+			Assert.IsNull(blank);
+			Assert.IsNull(failed);
+			StringAssert.Contains(text, "Started at: Unavailable");
+			StringAssert.Contains(text, "Executed by: Unavailable" + Environment.NewLine);
+			Assert.AreEqual(1, log.Count);
+			StringAssert.Contains(log[0], "InvalidOperationException");
+			Assert.IsFalse(log[0].Contains("secret-password"));
+			Assert.ThrowsException<Skyline.DataMiner.Automation.ScriptAbortException>(() => Script.ReadExecutedBy(() => { throw new Skyline.DataMiner.Automation.ScriptAbortException("abort"); }, log.Add));
+		}
+
+		[TestMethod]
+		public void DebugLogging_ClusterRetrievalLineHasNoVersion()
+		{
+			var data = new ScriptData(null);
+
+			new DMSHelper2(data, new DMSMessage[0], string.Empty, string.Empty, string.Empty);
+
+			const string Prefix = "Start Retrieving Cluster DMA's ";
+			string line = data.lDebug.Single();
+			StringAssert.StartsWith(line, Prefix);
+			DateTime timestamp;
+			Assert.IsTrue(DateTime.TryParseExact(line.Substring(Prefix.Length), "G", CultureInfo.CurrentCulture, DateTimeStyles.None, out timestamp), line);
+			Assert.IsFalse(data.GetDebugText().Contains("Sync Check v"));
 		}
 	}
 

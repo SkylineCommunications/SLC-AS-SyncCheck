@@ -30,6 +30,7 @@ DATE		VERSION		AUTHOR			COMMENTS
 										Addresses reported for more than one host are no longer read.
 										Loopback, unspecified, multicast, broadcast and localhost addresses are never read. A DMA whose folders cannot be retrieved now ends the run as interrupted.
 										Optional SyncInfo check: a Files\SyncInfo folder confirmed absent by listing Files is reported like a missing sync file (comparison not performed), not as an interruption.
+										PREFLIGHT starts with the script start time and the executing DataMiner login (Unavailable when unknown). With Swarming enabled, the gate reason is only reported in ERRORS.
 ****************************************************************************
 */
 
@@ -48,11 +49,15 @@ public class Script
 
 	public void Run(Engine engine)
 	{
+		DateTimeOffset startedAt = DateTimeOffset.Now;
 		engine.Timeout = new TimeSpan(0, 45, 0);
 		ScriptData scriptdata = new ScriptData(engine);
+		scriptdata.StartedAt = startedAt;
 		string exitFailMessage = null;
 		try
 		{
+			scriptdata.ExecutedBy = ReadExecutedBy(() => engine.UserLoginName, message => SafeLog(engine, message));
+
 			string rawUser = engine.GetScriptParam("Username").Value;
 			string pass = engine.GetScriptParam("Password").Value;
 
@@ -159,6 +164,27 @@ public class Script
 	}
 
 	/// <summary>
+	/// Reads the DataMiner login that executes the script. Returns null (reported as Unavailable) when it is empty or cannot be read;
+	/// no other identity is used instead. Automation abort/timeout exceptions are rethrown; other failures are only logged by exception type.
+	/// </summary>
+	/// <param name="readLoginName">Reads the login, typically Engine.UserLoginName.</param>
+	/// <param name="log">Receives the message when the login cannot be read.</param>
+	/// <returns>The trimmed login, or null when it is empty or cannot be read.</returns>
+	public static string ReadExecutedBy(Func<string> readLoginName, Action<string> log)
+	{
+		try
+		{
+			string login = readLoginName();
+			return string.IsNullOrWhiteSpace(login) ? null : login.Trim();
+		}
+		catch (Exception e) when (!AutomationControlFlow.IsControlFlow(e))
+		{
+			log("Sync Check could not read the DataMiner login that executes the script (" + e.GetType().Name + "); it is reported as " + ScriptData.Unavailable + ".");
+			return null;
+		}
+	}
+
+	/// <summary>
 	/// Marks the run as interrupted because the folder information of a DMA could not be retrieved, and returns the stable failure reason.
 	/// Only the stable, non-secret message of <paramref name="failure"/> is reported; no information event is raised.
 	/// </summary>
@@ -214,6 +240,9 @@ namespace Skyline.Automation.Testing
 		public const string StatusAborted = "ABORTED - results are incomplete";
 		public const string StatusInterrupted = "INTERRUPTED by an unexpected exception - results are incomplete";
 
+		/// <summary>Text reported in PREFLIGHT when a value cannot be determined.</summary>
+		internal const string Unavailable = "Unavailable";
+
 		public Engine engine { get; set; }
 		public List<string> lErrors { get; set; }
 		public List<string> lDebug { get; set; }
@@ -221,6 +250,12 @@ namespace Skyline.Automation.Testing
 		public List<string> lPreflight { get; set; }
 		public List<DMAIdentity> dmaIdentities { get; set; }
 		public string SyncCheckStatus { get; set; }
+
+		/// <summary>Gets or sets the server-local time at which the script was entered; rendered as Unavailable when not set.</summary>
+		public DateTimeOffset? StartedAt { get; set; }
+
+		/// <summary>Gets or sets the DataMiner login that executes the script (Engine.UserLoginName); rendered as Unavailable when not set.</summary>
+		public string ExecutedBy { get; set; }
 
 		public ScriptData(Engine engine)
 		{
@@ -327,6 +362,8 @@ namespace Skyline.Automation.Testing
 		public string GetPreflightText()
 		{
 			List<string> parts = new List<string>();
+			parts.Add("Started at: " + (this.StartedAt.HasValue ? this.StartedAt.Value.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture) : Unavailable));
+			parts.Add("Executed by: " + (string.IsNullOrWhiteSpace(this.ExecutedBy) ? Unavailable : this.ExecutedBy.Trim()));
 			parts.Add("Sync Check version: " + Script.ScriptVersion);
 			parts.Add("Sync Check status: " + SyncCheckStatus);
 			parts.AddRange(lPreflight);
@@ -757,7 +794,7 @@ namespace Skyline.Automation.Testing
 
 		public DMSHelper2(ScriptData scriptdata, DMSMessage[] dataMinerInfo, string domain, string username, string password, bool bSyncInfo = false)
 		{
-			scriptdata.AddDebug("Start Retrieving Cluster DMA's (Sync Check v" + Script.ScriptVersion + ") " + DateTime.Now);
+			scriptdata.AddDebug("Start Retrieving Cluster DMA's " + DateTime.Now);
 			DMAs = new Dictionary<int, DMAFolderHelper>();
 			var Response = dataMinerInfo;
 			for (int i = 0; i < Response.Length; i++)
@@ -5187,18 +5224,9 @@ namespace Skyline.Automation.Testing
 			};
 
 			SwarmingGateResult gate = preflight.Swarming;
-			scriptdata.AddPreflight("Swarming status: " + gate.Status.ToString().ToUpperInvariant() + " (source: " + gate.Source + ")");
-			scriptdata.AddPreflight("Swarming detail: " + gate.Reason);
-			foreach (string note in gate.Notes)
-			{
-				scriptdata.AddPreflight("Swarming note: " + note);
-			}
-
+			RecordSwarmingGate(scriptdata, gate);
 			if (!gate.AllowsSyncCheck)
 			{
-				scriptdata.SyncCheckStatus = gate.Status == SwarmingStatus.Enabled ? ScriptData.StatusSkippedSwarming : ScriptData.StatusNotStartedSwarmingUnknown;
-				scriptdata.AddPreflight(gate.OperatorMessage);
-				scriptdata.AddError("SYNC CHECK NOT PERFORMED: " + gate.OperatorMessage + " " + gate.Reason);
 				return preflight;
 			}
 
@@ -5212,6 +5240,33 @@ namespace Skyline.Automation.Testing
 			}
 
 			return preflight;
+		}
+
+		/// <summary>
+		/// Adds the Swarming gate outcome to the report. When Swarming is enabled the reason is only reported in ERRORS, not as a PREFLIGHT detail line.
+		/// When the gate blocks the sync check, the status, operator message and ERRORS entry are recorded as well.
+		/// </summary>
+		/// <param name="scriptdata">Receives the PREFLIGHT lines, status and ERRORS entry.</param>
+		/// <param name="gate">Swarming gate outcome to report.</param>
+		public static void RecordSwarmingGate(ScriptData scriptdata, SwarmingGateResult gate)
+		{
+			scriptdata.AddPreflight("Swarming status: " + gate.Status.ToString().ToUpperInvariant() + " (source: " + gate.Source + ")");
+			if (gate.Status != SwarmingStatus.Enabled)
+			{
+				scriptdata.AddPreflight("Swarming detail: " + gate.Reason);
+			}
+
+			foreach (string note in gate.Notes)
+			{
+				scriptdata.AddPreflight("Swarming note: " + note);
+			}
+
+			if (!gate.AllowsSyncCheck)
+			{
+				scriptdata.SyncCheckStatus = gate.Status == SwarmingStatus.Enabled ? ScriptData.StatusSkippedSwarming : ScriptData.StatusNotStartedSwarmingUnknown;
+				scriptdata.AddPreflight(gate.OperatorMessage);
+				scriptdata.AddError("SYNC CHECK NOT PERFORMED: " + gate.OperatorMessage + " " + gate.Reason);
+			}
 		}
 
 		private static void RunRegionalPreflight(ScriptData scriptdata, IList<AgentInfo> clusterRows, AgentInfo localAgent, string domain, string user, string password)
