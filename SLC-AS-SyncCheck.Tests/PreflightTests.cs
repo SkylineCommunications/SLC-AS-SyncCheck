@@ -7,8 +7,6 @@ namespace SLC_AS_SyncCheck.Tests
 	using System.IO;
 	using System.Linq;
 	using System.Reflection;
-	using System.Security.AccessControl;
-	using System.Security.Principal;
 	using Microsoft.VisualStudio.TestTools.UnitTesting;
 	using Skyline.Automation.Testing;
 	using Skyline.DataMiner.Net.Messages;
@@ -1612,22 +1610,24 @@ namespace SLC_AS_SyncCheck.Tests
 				Directory.Delete(files);
 				AssertSyncFolderInterrupts(side, main, backup, syncFile, "its parent folder " + files + " could not be listed (DirectoryNotFoundException)");
 
-				// Files can be traversed but not listed: absence is not established.
+				// Files is an accessible, empty folder (so opening the sync file reports the missing SyncInfo folder), but listing it is denied
+				// while its lazy enumeration runs: absence is not established. The failure is injected so it does not depend on the host's ACL behavior.
 				Directory.CreateDirectory(files);
-				var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.ListDirectory, AccessControlType.Deny);
-				DirectoryInfo filesInfo = new DirectoryInfo(files);
-				DirectorySecurity security = filesInfo.GetAccessControl();
-				security.AddAccessRule(deny);
-				filesInfo.SetAccessControl(security);
-				try
+				Assert.IsFalse(Directory.EnumerateFileSystemEntries(files).Any(), side);
+				var listings = new List<string>();
+				bool enumerated = false;
+				Func<string, string, SearchOption, IEnumerable<string>> deniedListing = (parent, name, option) =>
 				{
-					AssertSyncFolderInterrupts(side, main, backup, syncFile, "its parent folder " + files + " could not be listed (UnauthorizedAccessException)");
-				}
-				finally
-				{
-					security.RemoveAccessRule(deny);
-					filesInfo.SetAccessControl(security);
-				}
+					listings.Add(parent + "|" + name + "|" + option);
+					return new[] { parent }.Select<string, string>(p =>
+					{
+						enumerated = true;
+						throw new UnauthorizedAccessException("Access to the path '" + p + "' is denied.");
+					});
+				};
+				AssertSyncFolderInterrupts(side, main, backup, syncFile, "its parent folder " + files + " could not be listed (UnauthorizedAccessException)", deniedListing);
+				CollectionAssert.AreEqual(new[] { files + "|SyncInfo|" + SearchOption.TopDirectoryOnly }, listings, side);
+				Assert.IsTrue(enumerated, side + ": the denial must occur while the listing is enumerated.");
 
 				// A SyncInfo entry exists but the sync file cannot be reached through it.
 				File.WriteAllText(syncFolder, "not a folder");
@@ -1650,11 +1650,11 @@ namespace SLC_AS_SyncCheck.Tests
 			}
 		}
 
-		private static void AssertSyncFolderInterrupts(string side, string main, string backup, string syncFile, string reason)
+		private static void AssertSyncFolderInterrupts(string side, string main, string backup, string syncFile, string reason, Func<string, string, SearchOption, IEnumerable<string>> listSyncInfoParent = null)
 		{
 			var data = new ScriptData(null);
 			data.SyncCheckStatus = ScriptData.StatusRunning;
-			object helper = NewHelper(main, backup);
+			object helper = NewHelper(main, backup, listSyncInfoParent);
 			Exception failure = Invoke(helper, "GetSyncFiles" + side, data);
 
 			Assert.IsInstanceOfType(failure, typeof(DirectoryNotFoundException), side + ": " + reason);
@@ -1686,9 +1686,9 @@ namespace SLC_AS_SyncCheck.Tests
 			Assert.AreEqual(1, data.lErrors.Count(e => e.StartsWith(prefix, StringComparison.Ordinal)), prefix + Environment.NewLine + String.Join(Environment.NewLine, data.lErrors));
 		}
 
-		private static object NewHelper(string main, string backup)
+		private static object NewHelper(string main, string backup, Func<string, string, SearchOption, IEnumerable<string>> listSyncInfoParent = null)
 		{
-			object helper = Activator.CreateInstance(FolderHelperType, 7, "192.0.2.1", backup == null ? null : "192.0.2.2", "MainHost", backup == null ? null : "BackupHost", String.Empty, "u", "not-a-real-password", false);
+			object helper = Activator.CreateInstance(FolderHelperType, 7, "192.0.2.1", backup == null ? null : "192.0.2.2", "MainHost", backup == null ? null : "BackupHost", String.Empty, "u", "not-a-real-password", false, listSyncInfoParent);
 			FolderHelperType.GetProperty("basePathMain").SetValue(helper, main);
 			FolderHelperType.GetProperty("basePathBackup").SetValue(helper, backup);
 			return helper;

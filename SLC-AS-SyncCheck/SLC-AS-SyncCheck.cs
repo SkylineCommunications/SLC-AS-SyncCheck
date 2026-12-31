@@ -916,6 +916,8 @@ namespace Skyline.Automation.Testing
 		internal class DMAFolderHelper
 		{
 			#region Fields and Properties
+			// Null in production: the optional SyncInfo parent is then listed with Directory.EnumerateFileSystemEntries; tests can inject a listing failure.
+			private readonly Func<string, string, SearchOption, IEnumerable<string>> listSyncInfoParent;
 			private bool ElementSync = false;
 			private bool ServiceSync = false;
 			public bool SyncInfo { get; set; }
@@ -939,8 +941,9 @@ namespace Skyline.Automation.Testing
 			public Dictionary<string, SyncInfoDetails> dictSyncEntriesBackup { get; set; }
 			#endregion
 
-			public DMAFolderHelper(int iDMAID, string sIP, string sFailoverIP, string sComputerName, string sFailoverName, string domain, string username, string password, bool bSyncInfo = false)
+			public DMAFolderHelper(int iDMAID, string sIP, string sFailoverIP, string sComputerName, string sFailoverName, string domain, string username, string password, bool bSyncInfo = false, Func<string, string, SearchOption, IEnumerable<string>> listSyncInfoParent = null)
 			{
+				this.listSyncInfoParent = listSyncInfoParent;
 				SyncInfo = bSyncInfo;
 				IP = sIP;
 				FailoverIP = sFailoverIP;
@@ -1263,14 +1266,14 @@ namespace Skyline.Automation.Testing
 			{
 				ElementSync = false;
 				string SyncFolderPath = basePathMain + @"\Files\SyncInfo";
-				dictSyncEntriesMain = SyncInfoDetails.GetSyncDetails(scriptdata, SyncFolderPath + @"\{DO_NOT_REMOVE_C0E05277-A7C5-4969-904D-E2E52076400A}.xml");
+				dictSyncEntriesMain = SyncInfoDetails.GetSyncDetails(scriptdata, SyncFolderPath + @"\{DO_NOT_REMOVE_C0E05277-A7C5-4969-904D-E2E52076400A}.xml", listSyncInfoParent);
 			}
 
 			private void GetSyncFilesBackup(ScriptData scriptdata)
 			{
 				ElementSync = false;
 				string SyncFolderPath = basePathBackup + @"\Files\SyncInfo";
-				dictSyncEntriesBackup = SyncInfoDetails.GetSyncDetails(scriptdata, SyncFolderPath + @"\{DO_NOT_REMOVE_C0E05277-A7C5-4969-904D-E2E52076400A}.xml");
+				dictSyncEntriesBackup = SyncInfoDetails.GetSyncDetails(scriptdata, SyncFolderPath + @"\{DO_NOT_REMOVE_C0E05277-A7C5-4969-904D-E2E52076400A}.xml", listSyncInfoParent);
 			}
 			#endregion
 
@@ -2299,8 +2302,9 @@ namespace Skyline.Automation.Testing
 			/// <param name="sPath">Path of the file.</param>
 			/// <param name="optionalFolder">Only for an optional file: the folder holding it. When reading the file reports that a folder is missing,
 			/// the run is not interrupted only if listing the parent of this folder succeeds and shows no entry with its name.</param>
+			/// <param name="listOptionalFolderParent">Only for tests: replaces the listing of the parent of <paramref name="optionalFolder"/>; null in production.</param>
 			/// <returns>The document, or null when the failure is a finding.</returns>
-			private static XDocument LoadFolderXml(ScriptData scriptData, string kind, string sPath, string optionalFolder = null)
+			private static XDocument LoadFolderXml(ScriptData scriptData, string kind, string sPath, string optionalFolder = null, Func<string, string, SearchOption, IEnumerable<string>> listOptionalFolderParent = null)
 			{
 				try
 				{
@@ -2313,7 +2317,7 @@ namespace Skyline.Automation.Testing
 				}
 				catch (DirectoryNotFoundException e) when (optionalFolder != null)
 				{
-					string reason = GetReasonFolderNotConfirmedAbsent(optionalFolder);
+					string reason = GetReasonFolderNotConfirmedAbsent(optionalFolder, listOptionalFolderParent);
 					if (reason == null)
 					{
 						RecordParseFinding(scriptData, kind, sPath, e);
@@ -2340,7 +2344,7 @@ namespace Skyline.Automation.Testing
 			/// Lists the parent folder for entries named like <paramref name="folder"/> (an explicit enumeration, unlike Directory.Exists, reports access and I/O errors).
 			/// Returns null only when the parent was listed and holds no such entry; otherwise returns why absence is not established.
 			/// </summary>
-			private static string GetReasonFolderNotConfirmedAbsent(string folder)
+			private static string GetReasonFolderNotConfirmedAbsent(string folder, Func<string, string, SearchOption, IEnumerable<string>> listParent)
 			{
 				string parent = Path.GetDirectoryName(folder);
 				try
@@ -2348,8 +2352,11 @@ namespace Skyline.Automation.Testing
 					// SecurePath is not a dependency. The only caller passes the fixed Files\SyncInfo folder under the DMA root already being read
 					// (local or behind the open share); this read-only, exact-name, top-level listing treats any listing failure as not absent.
 #pragma warning disable SLC_SC0001
-					return Directory.EnumerateFileSystemEntries(parent, Path.GetFileName(folder), SearchOption.TopDirectoryOnly).Any()
+					IEnumerable<string> entries = listParent == null
+						? Directory.EnumerateFileSystemEntries(parent, Path.GetFileName(folder), SearchOption.TopDirectoryOnly)
+						: listParent(parent, Path.GetFileName(folder), SearchOption.TopDirectoryOnly);
 #pragma warning restore SLC_SC0001
+					return entries.Any()
 						? "an entry with that name exists in " + parent + " but could not be read"
 						: null;
 				}
@@ -2676,10 +2683,10 @@ namespace Skyline.Automation.Testing
 					return dictDetails;
 				}
 
-				public static Dictionary<string, SyncInfoDetails> GetSyncDetails(ScriptData scriptdata, string sPath)
+				public static Dictionary<string, SyncInfoDetails> GetSyncDetails(ScriptData scriptdata, string sPath, Func<string, string, SearchOption, IEnumerable<string>> listSyncInfoParent = null)
 				{
 					// SyncInfo is an optional comparison: a confirmed-absent Files\SyncInfo folder only skips it, like a missing sync file.
-					XDocument xDoc = LoadFolderXml(scriptdata, "SyncInfo", sPath, Path.GetDirectoryName(sPath));
+					XDocument xDoc = LoadFolderXml(scriptdata, "SyncInfo", sPath, Path.GetDirectoryName(sPath), listSyncInfoParent);
 					if (xDoc == null)
 					{
 						return null;
