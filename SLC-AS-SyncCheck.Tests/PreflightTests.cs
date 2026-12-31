@@ -1109,7 +1109,7 @@ namespace SLC_AS_SyncCheck.Tests
 
 			string text = data.GetPreflightText() + data.GetErrorText();
 
-			StringAssert.Contains(text, "Sync check status: SKIPPED");
+			StringAssert.Contains(text, "Sync Check status: SKIPPED");
 			Assert.IsFalse(text.Contains("No ERRORS"));
 		}
 
@@ -1122,7 +1122,7 @@ namespace SLC_AS_SyncCheck.Tests
 
 			string text = data.GetPreflightText() + data.GetErrorText();
 
-			StringAssert.Contains(text, "Sync check status: INTERRUPTED");
+			StringAssert.Contains(text, "Sync Check status: INTERRUPTED");
 			StringAssert.Contains(text, "SYNC CHECK INTERRUPTED: InvalidOperationException: boom");
 			Assert.IsFalse(text.Contains("No ERRORS"));
 			Assert.AreNotEqual(SwarmingGate.EnabledMessage, Script.InterruptedMessage);
@@ -1161,7 +1161,7 @@ namespace SLC_AS_SyncCheck.Tests
 			Assert.IsFalse(wrapped.Message.Contains("secret-user"));
 			Assert.AreEqual(Script.InterruptedMessage, reason);
 			Assert.AreEqual(ScriptData.StatusInterrupted, data.SyncCheckStatus);
-			StringAssert.Contains(text, "Sync check status: INTERRUPTED");
+			StringAssert.Contains(text, "Sync Check status: INTERRUPTED");
 			StringAssert.Contains(text, "SYNC CHECK INTERRUPTED: The folder information of DMA 7 could not be retrieved or compared (Win32Exception). The results are incomplete.");
 			StringAssert.Contains(text, "RetrieveInfoFromFolders Exception -> Win32Exception");
 			Assert.IsFalse(text.Contains("No ERRORS"));
@@ -1508,7 +1508,7 @@ namespace SLC_AS_SyncCheck.Tests
 
 			Assert.AreEqual(Script.InterruptedMessage, reason);
 			Assert.AreEqual(ScriptData.StatusInterrupted, data.SyncCheckStatus);
-			StringAssert.Contains(text, "Sync check status: INTERRUPTED");
+			StringAssert.Contains(text, "Sync Check status: INTERRUPTED");
 			StringAssert.Contains(text, "could not be retrieved or compared (" + failure.GetType().Name + ")");
 			Assert.IsFalse(text.Contains("COMPLETED"));
 		}

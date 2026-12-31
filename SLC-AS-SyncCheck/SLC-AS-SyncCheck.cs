@@ -153,7 +153,7 @@ public class Script
 		}
 		catch (Exception e) when (!AutomationControlFlow.IsControlFlow(e))
 		{
-			log("Sync Check result file could not be written (" + e.GetType().Name + ": " + e.Message + "). Sync check status: " + status + (exitFailMessage == null ? String.Empty : " Reason: " + exitFailMessage));
+			log("Sync Check result file could not be written (" + e.GetType().Name + ": " + e.Message + "). Sync Check status: " + status + (exitFailMessage == null ? String.Empty : " Reason: " + exitFailMessage));
 			return exitFailMessage ?? ReportNotWrittenMessage;
 		}
 	}
@@ -328,7 +328,7 @@ namespace Skyline.Automation.Testing
 		{
 			List<string> parts = new List<string>();
 			parts.Add("Sync Check version: " + Script.ScriptVersion);
-			parts.Add("Sync check status: " + SyncCheckStatus);
+			parts.Add("Sync Check status: " + SyncCheckStatus);
 			parts.AddRange(lPreflight);
 			return GetLogging("PREFLIGHT", parts.ToArray());
 		}
