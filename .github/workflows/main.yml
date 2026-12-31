@@ -21,6 +21,7 @@ jobs:
   CI:
     uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Master Workflow.yml@main
     with:
+      runs-on: windows-latest
       sonarcloud-project-name: skylinecommunications_slc-as-synccheck
       # The API-key: generated in the dataminer.services Admin app (https://admin.dataminer.services/) as authentication for a certain DataMiner System.
     secrets:
