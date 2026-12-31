@@ -1210,14 +1210,14 @@ namespace SLC_AS_SyncCheck.Tests
 		public void PreflightText_StartsWithStartTimeAndExecutingLoginBeforeVersion()
 		{
 			var data = new ScriptData(null);
-			data.StartedAt = new DateTimeOffset(2026, 12, 31, 10, 51, 57, TimeSpan.FromHours(1));
+			data.StartedAt = new DateTimeOffset(2026, 12, 31, 10, 51, 57, new TimeSpan(5, 45, 0));
 			data.ExecutedBy = Script.ReadExecutedBy(() => " CORP\\operator ", s => { });
 			data.SyncCheckStatus = ScriptData.StatusSkippedSwarming;
 
 			string[] lines = data.GetPreflightText().Split(new[] { Environment.NewLine }, StringSplitOptions.None);
 
 			Assert.AreEqual("####PREFLIGHT", lines[1]);
-			Assert.AreEqual("Started at: 2026-12-31T10:51:57+01:00", lines[3]);
+			Assert.AreEqual("Started at: 2026-12-31T10:51:57", lines[3]);
 			Assert.AreEqual("Executed by: CORP\\operator", lines[4]);
 			Assert.AreEqual("Sync Check version: " + Script.ScriptVersion, lines[5]);
 			Assert.AreEqual("Sync Check status: " + ScriptData.StatusSkippedSwarming, lines[6]);
@@ -1246,18 +1246,33 @@ namespace SLC_AS_SyncCheck.Tests
 		}
 
 		[TestMethod]
-		public void DebugLogging_ClusterRetrievalLineHasNoVersion()
+		public void DebugLogging_ClusterRetrievalLineHasInvariantLocalTimestampAndNoVersion()
 		{
-			var data = new ScriptData(null);
+			System.Threading.Thread thread = System.Threading.Thread.CurrentThread;
+			CultureInfo originalCulture = thread.CurrentCulture;
+			try
+			{
+				// Thai Buddhist calendar plus a non-colon time separator: any culture-sensitive formatting would change the year and the separators.
+				var culture = new CultureInfo("th-TH");
+				culture.DateTimeFormat.TimeSeparator = ".";
+				thread.CurrentCulture = culture;
+				var data = new ScriptData(null);
 
-			new DMSHelper2(data, new DMSMessage[0], string.Empty, string.Empty, string.Empty);
+				new DMSHelper2(data, new DMSMessage[0], string.Empty, string.Empty, string.Empty);
 
-			const string Prefix = "Start Retrieving Cluster DMA's ";
-			string line = data.lDebug.Single();
-			StringAssert.StartsWith(line, Prefix);
-			DateTime timestamp;
-			Assert.IsTrue(DateTime.TryParseExact(line.Substring(Prefix.Length), "G", CultureInfo.CurrentCulture, DateTimeStyles.None, out timestamp), line);
-			Assert.IsFalse(data.GetDebugText().Contains("Sync Check v"));
+				const string Prefix = "Start Retrieving Cluster DMA's ";
+				string line = data.lDebug.Single();
+				StringAssert.StartsWith(line, Prefix);
+				string stamp = line.Substring(Prefix.Length);
+				StringAssert.Matches(stamp, new System.Text.RegularExpressions.Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$"));
+				DateTime timestamp;
+				Assert.IsTrue(DateTime.TryParseExact(stamp, "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out timestamp), line);
+				Assert.IsFalse(data.GetDebugText().Contains("Sync Check v"));
+			}
+			finally
+			{
+				thread.CurrentCulture = originalCulture;
+			}
 		}
 	}
 

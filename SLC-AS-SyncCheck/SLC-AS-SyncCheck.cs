@@ -243,6 +243,9 @@ namespace Skyline.Automation.Testing
 		/// <summary>Text reported in PREFLIGHT when a value cannot be determined.</summary>
 		internal const string Unavailable = "Unavailable";
 
+		/// <summary>Invariant server-local wall-clock format for timestamps in the report text; no offset is included.</summary>
+		internal const string ReportTimestampFormat = "yyyy-MM-dd'T'HH:mm:ss";
+
 		public Engine engine { get; set; }
 		public List<string> lErrors { get; set; }
 		public List<string> lDebug { get; set; }
@@ -362,7 +365,7 @@ namespace Skyline.Automation.Testing
 		public string GetPreflightText()
 		{
 			List<string> parts = new List<string>();
-			parts.Add("Started at: " + (this.StartedAt.HasValue ? this.StartedAt.Value.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture) : Unavailable));
+			parts.Add("Started at: " + (this.StartedAt.HasValue ? this.StartedAt.Value.ToString(ReportTimestampFormat, CultureInfo.InvariantCulture) : Unavailable));
 			parts.Add("Executed by: " + (string.IsNullOrWhiteSpace(this.ExecutedBy) ? Unavailable : this.ExecutedBy.Trim()));
 			parts.Add("Sync Check version: " + Script.ScriptVersion);
 			parts.Add("Sync Check status: " + SyncCheckStatus);
@@ -794,7 +797,7 @@ namespace Skyline.Automation.Testing
 
 		public DMSHelper2(ScriptData scriptdata, DMSMessage[] dataMinerInfo, string domain, string username, string password, bool bSyncInfo = false)
 		{
-			scriptdata.AddDebug("Start Retrieving Cluster DMA's " + DateTime.Now);
+			scriptdata.AddDebug("Start Retrieving Cluster DMA's " + DateTime.Now.ToString(ScriptData.ReportTimestampFormat, CultureInfo.InvariantCulture));
 			DMAs = new Dictionary<int, DMAFolderHelper>();
 			var Response = dataMinerInfo;
 			for (int i = 0; i < Response.Length; i++)
